@@ -15,6 +15,11 @@
             <api>
                 <sandbox>0</sandbox>
             </api>
+            <advanced>
+                <debug_enabled>0</debug_enabled>
+                <transfer_line_items>0</transfer_line_items>
+                <transfer_shipping>0</transfer_shipping>
+            </advanced>
         </mohan_paypalrest>
     </default>
 </config>

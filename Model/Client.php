@@ -7,6 +7,7 @@ use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\Framework\HTTP\Client\Curl;
 use Magento\Store\Model\ScopeInterface;
+use Psr\Log\LoggerInterface;
 
 class Client
 {
@@ -16,6 +17,7 @@ class Client
     private const CONFIG_CLIENT_ID     = 'mohan_paypalrest/api/client_id';
     private const CONFIG_CLIENT_SECRET = 'mohan_paypalrest/api/client_secret';
     private const CONFIG_SANDBOX       = 'mohan_paypalrest/api/sandbox';
+    private const CONFIG_DEBUG_ENABLED = 'mohan_paypalrest/advanced/debug_enabled';
 
     private const TIMEOUT = 30;
 
@@ -25,7 +27,8 @@ class Client
     public function __construct(
         private readonly ScopeConfigInterface $scopeConfig,
         private readonly EncryptorInterface $encryptor,
-        private readonly Curl $httpClient
+        private readonly Curl $httpClient,
+        private readonly LoggerInterface $debugLogger
     ) {
         $this->httpClient->setTimeout(self::TIMEOUT);
     }
@@ -47,6 +50,7 @@ class Client
         );
 
         if ($clientId === '' || $clientSecret === '') {
+            $this->debugLog('PayPal token skipped: credentials not configured');
             throw new \RuntimeException(
                 'PayPal REST API credentials are not configured. '
                 . 'Go to Mohan > PayPal REST Checkout > API Credentials in Magento Admin.'
@@ -65,6 +69,7 @@ class Client
         $response = json_decode($this->httpClient->getBody(), true);
 
         if ($status !== 200 || empty($response['access_token'])) {
+            $this->debugLog('PayPal token request failed', ['http_status' => (int)$status]);
             throw new \RuntimeException(sprintf(
                 'Failed to obtain PayPal access token (HTTP %d).',
                 $status
@@ -72,6 +77,7 @@ class Client
         }
 
         $this->cachedToken = $response['access_token'];
+        $this->debugLog('PayPal token acquired');
 
         return $this->cachedToken;
     }
@@ -148,5 +154,19 @@ class Client
         return $this->scopeConfig->getValue(self::CONFIG_SANDBOX, ScopeInterface::SCOPE_STORE)
             ? self::SANDBOX_BASE_URL
             : self::LIVE_BASE_URL;
+    }
+
+    /**
+     * Writes to the module's dedicated log only when the debug switch is on.
+     * Never passes credentials, tokens, auth headers or response bodies.
+     *
+     * @param array<string,mixed> $context
+     */
+    private function debugLog(string $message, array $context = []): void
+    {
+        if (!(bool)$this->scopeConfig->getValue(self::CONFIG_DEBUG_ENABLED, ScopeInterface::SCOPE_STORE)) {
+            return;
+        }
+        $this->debugLogger->debug($message, $context);
     }
 }

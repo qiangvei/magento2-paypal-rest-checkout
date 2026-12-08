@@ -8,6 +8,31 @@
     <type name="Mohan\PaypalRest\Model\Client">
         <arguments>
             <argument name="httpClient" xsi:type="object" shared="false">Magento\Framework\HTTP\Client\Curl</argument>
+            <argument name="debugLogger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
+
+    <!--
+        Dedicated log channel for this module only. No global logger preference:
+        the existing system-log error path is deliberately left untouched.
+    -->
+    <virtualType name="Mohan\PaypalRest\Model\Logger\Handler\PaypalRest" type="Magento\Framework\Logger\Handler\Base">
+        <arguments>
+            <argument name="fileName" xsi:type="string">/var/log/mohan_paypalrest.log</argument>
+        </arguments>
+    </virtualType>
+    <virtualType name="Mohan\PaypalRest\Model\Logger\PaypalRest" type="Magento\Framework\Logger\Monolog">
+        <arguments>
+            <argument name="name" xsi:type="string">mohan_paypalrest</argument>
+            <argument name="handlers" xsi:type="array">
+                <item name="paypalrest" xsi:type="object">Mohan\PaypalRest\Model\Logger\Handler\PaypalRest</item>
+            </argument>
+        </arguments>
+    </virtualType>
+
+    <type name="Mohan\PaypalRest\Controller\Express\Start">
+        <arguments>
+            <argument name="debugLogger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
         </arguments>
     </type>
 </config>
