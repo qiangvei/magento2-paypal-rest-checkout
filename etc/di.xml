@@ -30,6 +30,27 @@
         </arguments>
     </virtualType>
 
+    <!--
+        Route the money-path loggers to the module channel. Argument names match the
+        constructor parameter names exactly; no DI preference is added, so nothing
+        global changes.
+    -->
+    <type name="Mohan\PaypalRest\Model\PaypalOrderManager">
+        <arguments>
+            <argument name="logger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
+    <type name="Mohan\PaypalRest\Model\CaptureService">
+        <arguments>
+            <argument name="logger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
+    <type name="Mohan\PaypalRest\Model\Reconciler">
+        <arguments>
+            <argument name="logger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
+
     <type name="Mohan\PaypalRest\Controller\Express\Start">
         <arguments>
             <argument name="debugLogger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>

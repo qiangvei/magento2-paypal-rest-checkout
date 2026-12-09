@@ -71,6 +71,46 @@
                     <label>Transfer Shipping</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
                 </field>
+                <field id="reconcile_enabled" translate="label comment" type="select" sortOrder="40" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Enable Reconciliation Cron</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>Circuit breaker: turning this off stops the reconciliation cron immediately, without a code change.</comment>
+                </field>
+                <field id="reconcile_batch_size" translate="label comment" type="text" sortOrder="50" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Reconciliation Batch Size</label>
+                    <validate>validate-digits validate-greater-than-zero</validate>
+                    <comment>Maximum number of link rows inspected per cron run (default 100).</comment>
+                </field>
+                <field id="reconcile_window_hours" translate="label comment" type="text" sortOrder="60" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Reconciliation Window (hours, backstop only)</label>
+                    <validate>validate-digits validate-greater-than-zero</validate>
+                    <comment>Backstop only: this is NOT a row lifetime. It just caps how far back an unpaid "created" link row can still enter the scan (default 24). A row that has been taken in leaves through its per-row next attempt date and the attempt counter. Must stay above the 905 minute ladder, otherwise the cron refuses to run.</comment>
+                </field>
+                <field id="reconcile_max_attempts" translate="label comment" type="text" sortOrder="70" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Reconciliation Max Attempts</label>
+                    <validate>validate-digits validate-greater-than-zero</validate>
+                    <comment>Number of retry rungs (default 6). The first 5 may capture; rung 6 only observes and closes the row (abandoned, or an orphan alert when PayPal did capture). Keep it equal to the ladder length.</comment>
+                </field>
+                <field id="reuse_ttl_minutes" translate="label comment" type="text" sortOrder="80" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>PayPal Order Reuse TTL (minutes)</label>
+                    <validate>validate-digits validate-greater-than-zero</validate>
+                    <comment>How long an existing PayPal order is reused instead of creating a new one (default 180).</comment>
+                </field>
+                <field id="capture_claim_timeout_minutes" translate="label comment" type="text" sortOrder="90" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Capture Claim Timeout (minutes)</label>
+                    <validate>validate-digits validate-greater-than-zero</validate>
+                    <comment>How long a capture claim is considered alive before another process may reclaim it. Keep this far above the PayPal request timeout (default 10).</comment>
+                </field>
+                <field id="rate_limit_per_minute" translate="label comment" type="text" sortOrder="100" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Rate Limit per Client (requests / minute)</label>
+                    <validate>validate-digits</validate>
+                    <comment>Per-client burst damper for the PayPal start / return / cancel entry points, counted per IP and per customer id (default 10). Set 0 to disable it when a reverse proxy or CDN already throttles these URLs.</comment>
+                </field>
+                <field id="settlement_window_days" translate="label comment" type="text" sortOrder="110" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Settlement Window (days)</label>
+                    <validate>validate-digits validate-greater-than-zero</validate>
+                    <comment>How long a capture that PayPal left in "pending" (eCheck) keeps being polled. Anchored on the row creation date, independent of the reconciliation window (default 30).</comment>
+                </field>
             </group>
         </section>
     </system>

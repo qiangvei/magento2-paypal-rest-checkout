@@ -1,0 +1,70 @@
+<?xml version="1.0"?>
+<!--
+    Link table between a PayPal Orders v2 order and a Magento sales_order row.
+    ARCH D1: sole authoritative reverse lookup index (paypal_order_id -> order).
+    ARCH D3: sole carrier of the capture claim state machine.
+    No foreign keys on purpose (Magento_SalesArchive moves sales_order rows).
+-->
+<schema xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:Setup/Declaration/Schema/etc/schema.xsd">
+    <table name="mohan_paypalrest_order"
+           resource="sales"
+           engine="innodb"
+           comment="PayPal REST order link and capture claim state">
+        <column xsi:type="int" name="entity_id" unsigned="true" nullable="false" identity="true"
+                comment="Entity ID"/>
+        <column xsi:type="int" name="order_id" unsigned="true" nullable="false"
+                comment="Magento sales_order.entity_id"/>
+        <column xsi:type="smallint" name="store_id" unsigned="true" nullable="true"
+                comment="Store ID the order was placed in"/>
+        <column xsi:type="varchar" name="paypal_order_id" nullable="false" length="64"
+                comment="PayPal Orders v2 order id"/>
+        <column xsi:type="varchar" name="paypal_capture_id" nullable="true" length="64"
+                comment="PayPal capture id, written after capture"/>
+        <column xsi:type="varchar" name="intent" nullable="false" length="16" default="CAPTURE"
+                comment="PayPal order intent"/>
+        <column xsi:type="varchar" name="state" nullable="false" length="24" default="created"
+                comment="Link state machine value"/>
+        <column xsi:type="varchar" name="paypal_status" nullable="true" length="32"
+                comment="Last PayPal order status read back"/>
+        <column xsi:type="varchar" name="capture_status" nullable="true" length="32"
+                comment="Last PayPal capture status"/>
+        <column xsi:type="varchar" name="currency_code" nullable="false" length="3"
+                comment="Currency sent to PayPal (order_currency_code)"/>
+        <column xsi:type="decimal" name="amount_requested" nullable="false" scale="4" precision="20"
+                comment="Amount sent to PayPal (grand_total)"/>
+        <column xsi:type="decimal" name="amount_captured" nullable="true" scale="4" precision="20"
+                comment="Amount reported by PayPal capture"/>
+        <column xsi:type="smallint" name="attempt_seq" unsigned="true" nullable="false" default="1"
+                comment="Nth PayPal order attempt for the same Magento order"/>
+        <column xsi:type="smallint" name="reconcile_count" unsigned="true" nullable="false" default="0"
+                comment="Number of reconcile attempts performed"/>
+        <column xsi:type="int" name="rounding_delta" nullable="false" default="0"
+                comment="Amount_requested minus order grand_total, in 1e-4 units (audit, ARCH 10.1.3)"/>
+        <column xsi:type="timestamp" name="claimed_at" nullable="true"
+                comment="When the capture claim was taken (UTC). Dedicated heartbeat: bookkeeping must never touch it (ARCH 10.2.5)"/>
+        <column xsi:type="timestamp" name="next_attempt_at" nullable="true"
+                comment="Earliest next reconcile attempt (UTC), NULL = immediately"/>
+        <column xsi:type="varchar" name="last_error" nullable="true" length="255"
+                comment="Issue code plus amount summary, never a response body"/>
+        <column xsi:type="timestamp" name="created_at" nullable="false" default="CURRENT_TIMESTAMP"
+                comment="Created at (UTC)"/>
+        <column xsi:type="timestamp" name="updated_at" nullable="false" default="CURRENT_TIMESTAMP"
+                on_update="true" comment="Updated at (UTC). Bookkeeping only - never a claim heartbeat (ARCH 10.2.5)"/>
+
+        <constraint xsi:type="primary" referenceId="PRIMARY">
+            <column name="entity_id"/>
+        </constraint>
+        <constraint xsi:type="unique" referenceId="MOHAN_PAYPALREST_ORDER_PP_ID">
+            <column name="paypal_order_id"/>
+        </constraint>
+        <constraint xsi:type="unique" referenceId="MOHAN_PAYPALREST_ORDER_ID_SEQ">
+            <column name="order_id"/>
+            <column name="attempt_seq"/>
+        </constraint>
+        <index referenceId="MOHAN_PAYPALREST_ORDER_STATE_CREATED" indexType="btree">
+            <column name="state"/>
+            <column name="created_at"/>
+        </index>
+    </table>
+</schema>

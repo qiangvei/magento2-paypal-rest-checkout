@@ -3,132 +3,172 @@ declare(strict_types=1);
 
 namespace Mohan\PaypalRest\Controller\Express;
 
-use Mohan\PaypalRest\Model\Client;
 use Magento\Checkout\Model\Session as CheckoutSession;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\RedirectFactory;
-use Magento\Framework\DB\TransactionFactory;
-use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Message\ManagerInterface;
-use Magento\Sales\Api\OrderManagementInterface;
-use Magento\Sales\Api\OrderRepositoryInterface;
-use Magento\Sales\Model\Order;
-use Magento\Sales\Model\Order\Email\Sender\OrderSender;
-use Magento\Sales\Model\Order\Payment\Transaction as PaymentTransaction;
-use Magento\Sales\Model\Order\Payment\Transaction\BuilderInterface as TransactionBuilder;
-use Magento\Sales\Model\Service\InvoiceService;
+use Mohan\PaypalRest\Model\CaptureResult;
+use Mohan\PaypalRest\Model\CaptureService;
 use Psr\Log\LoggerInterface;
 
+/**
+ * PayPal return URL.
+ *
+ * ARCH P0-1: the order is resolved from the link table by "token", never from the
+ * checkout session. A lost session, another device or an expired cookie no longer
+ * turns a paid order into an abandoned one.
+ *
+ * ARCH D3: captureOnce() owns the idempotency (local short circuit, then claim,
+ * then at most one PayPal call). This controller only maps the returned
+ * CaptureResult to a redirect plus a message; it never writes order state, never
+ * creates invoices or transactions and never cancels an order (ARCH D6/D7).
+ *
+ * The checkout session is used for restoreQuote() only, i.e. to give the customer
+ * their cart back on a determinate failure.
+ *
+ * No money formatting happens here: every amount decision is made inside
+ * AmountValidator / CaptureService (ARCH §10.1), this controller only maps an
+ * outcome to a redirect and a message.
+ *
+ * Abuse resistance: this endpoint cannot amplify work. A request whose token has
+ * no link row costs one indexed lookup and produces no PayPal call at all, and a
+ * valid token can trigger at most one capture because the claim turns every later
+ * attempt into a read-only local check. Global request pacing is an
+ * infrastructure concern (reverse proxy), not a controller concern.
+ */
 class ReturnAction implements HttpGetActionInterface
 {
     public function __construct(
         private readonly CheckoutSession $checkoutSession,
-        private readonly Client $client,
         private readonly RequestInterface $request,
-        private readonly OrderRepositoryInterface $orderRepository,
-        private readonly OrderManagementInterface $orderManagement,
-        private readonly InvoiceService $invoiceService,
-        private readonly TransactionBuilder $transactionBuilder,
-        private readonly TransactionFactory $dbTransactionFactory,
-        private readonly OrderSender $orderSender,
+        private readonly CaptureService $captureService,
         private readonly RedirectFactory $redirectFactory,
         private readonly ManagerInterface $messageManager,
         private readonly LoggerInterface $logger
-    ) {}
+    ) {
+    }
 
     public function execute()
     {
-        $paypalOrderId = (string)$this->request->getParam('token');
-        $order         = $this->checkoutSession->getLastRealOrder();
+        $paypalOrderId = trim((string)$this->request->getParam('token'));
 
-        if (!$order->getId() || $paypalOrderId === '') {
-            return $this->redirectFactory->create()->setPath('checkout/cart');
-        }
-
-        $payment       = $order->getPayment();
-        $storedOrderId = (string)$payment->getAdditionalInformation('paypal_order_id');
-
-        if ($storedOrderId !== $paypalOrderId) {
-            $this->logger->error(sprintf(
-                'PaypalRest ReturnAction: token mismatch. Expected %s, got %s.',
-                $storedOrderId, $paypalOrderId
-            ));
-            $this->messageManager->addErrorMessage(__('Payment verification failed. Please try again.'));
+        if ($paypalOrderId === '') {
             return $this->redirectFactory->create()->setPath('checkout/cart');
         }
 
         try {
-            $accessToken = $this->client->getAccessToken();
-            [, $captureResponse] = $this->client->postJson(
-                '/v2/checkout/orders/' . $paypalOrderId . '/capture',
-                $accessToken,
-                []
+            $result = $this->captureService->captureOnce($paypalOrderId);
+        } catch (\Throwable $e) {
+            // Unexpected: nothing is known about the money, so neither cancel nor
+            // claim failure (ARCH D6). The reconciler converges the link row.
+            $this->logger->error('PaypalRest ReturnAction: ' . $e->getMessage());
+            $this->messageManager->addNoticeMessage(
+                __('Your payment is being processed. Please check your order history later.')
             );
-
-            $capture       = $captureResponse['purchase_units'][0]['payments']['captures'][0] ?? [];
-            $captureId     = (string)($capture['id'] ?? '');
-            $captureStatus = strtoupper((string)($capture['status'] ?? ''));
-
-            if ($captureStatus !== 'COMPLETED' || $captureId === '') {
-                throw new LocalizedException(
-                    __('PayPal payment was not completed (status: %1).', $captureStatus ?: 'unknown')
-                );
-            }
-
-            $payment->setTransactionId($captureId)
-                ->setAdditionalInformation('paypal_capture_id', $captureId)
-                ->setIsTransactionClosed(true);
-
-            $this->transactionBuilder
-                ->setPayment($payment)
-                ->setOrder($order)
-                ->setTransactionId($captureId)
-                ->setAdditionalInformation([PaymentTransaction::RAW_DETAILS => [
-                    'Capture ID'   => $captureId,
-                    'Status'       => $capture['status'] ?? '',
-                    'Amount'       => ($capture['amount']['value'] ?? '') . ' ' . ($capture['amount']['currency_code'] ?? ''),
-                    'PayPal Order' => $paypalOrderId,
-                ]])
-                ->setFailSafe(true)
-                ->build(PaymentTransaction::TYPE_CAPTURE);
-
-            if ($order->canInvoice()) {
-                $invoice = $this->invoiceService->prepareInvoice($order);
-                $invoice->setTransactionId($captureId);
-                $invoice->register();
-                $invoice->pay();
-
-                $this->dbTransactionFactory->create()
-                    ->addObject($invoice)
-                    ->addObject($invoice->getOrder())
-                    ->save();
-            }
-
-            $order->setState(Order::STATE_PROCESSING)
-                ->setStatus($order->getConfig()->getStateDefaultStatus(Order::STATE_PROCESSING))
-                ->addCommentToStatusHistory(sprintf('PayPal capture %s completed.', $captureId));
-
-            $this->orderRepository->save($order);
-
-            if (!$order->getEmailSent()) {
-                $this->orderSender->send($order);
-            }
 
             return $this->redirectFactory->create()->setPath('checkout/onepage/success');
+        }
 
-        } catch (\Throwable $e) {
-            $this->logger->error('PaypalRest ReturnAction: ' . $e->getMessage());
-            $this->messageManager->addErrorMessage(
-                __('Payment could not be processed. Please try again or contact support.')
-            );
+        return $this->mapResult($result);
+    }
 
-            if ($order->canCancel()) {
-                $this->orderManagement->cancel((int)$order->getEntityId());
-            }
-            $this->checkoutSession->restoreQuote();
+    private function mapResult(CaptureResult $result)
+    {
+        $incrementId = (string)$result->getIncrementId();
+        $redirect = $this->redirectFactory->create();
 
-            return $this->redirectFactory->create()->setPath('checkout/cart');
+        switch ($result->getOutcome()) {
+            case CaptureResult::OUTCOME_CAPTURED:
+            case CaptureResult::OUTCOME_ALREADY_CAPTURED:
+                $this->messageManager->addSuccessMessage(
+                    __('Your PayPal payment has been received. Order number: %1.', $incrementId)
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_IN_PROGRESS:
+                $this->messageManager->addNoticeMessage(
+                    __(
+                        'Your payment is being processed. You can check the result in your order history in a few minutes.'
+                    )
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_PENDING_SETTLEMENT:
+                $this->messageManager->addNoticeMessage(
+                    __(
+                        'PayPal is still clearing your payment. Order number: %1. We will update it automatically.',
+                        $incrementId
+                    )
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_AMOUNT_MISMATCH:
+                $this->messageManager->addErrorMessage(
+                    __(
+                        'Your payment was received but the amount could not be verified. Our team will review order %1 and contact you.',
+                        $incrementId
+                    )
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_ORPHAN_CAPTURED:
+                $this->messageManager->addNoticeMessage(
+                    __(
+                        'Your payment was received. Our team will contact you about order %1.',
+                        $incrementId
+                    )
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_ORPHAN_DELETED:
+                // ARCH §10.3: money is in, but the Magento order row is gone, so
+                // there is no order number to quote. Never claim success.
+                $this->messageManager->addNoticeMessage(
+                    __(
+                        'Your payment was received. Our team will contact you shortly about this order.'
+                    )
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_INDETERMINATE:
+                $this->messageManager->addNoticeMessage(
+                    __(
+                        'Your payment is being processed. Please check your order history in a few minutes before trying again.'
+                    )
+                );
+
+                return $redirect->setPath('checkout/onepage/success');
+
+            case CaptureResult::OUTCOME_FAILED_CANCELLED:
+                $this->messageManager->addErrorMessage(
+                    __('Your PayPal payment was not completed. Please try again.')
+                );
+                $this->checkoutSession->restoreQuote();
+
+                return $redirect->setPath('checkout/cart');
+
+            case CaptureResult::OUTCOME_FAILED_RETRY_OTHER:
+                $this->messageManager->addErrorMessage(
+                    __('Your PayPal payment was declined. Please try again with a different payment method.')
+                );
+
+                return $redirect->setPath('checkout/cart');
+
+            case CaptureResult::OUTCOME_ABANDONED:
+            case CaptureResult::OUTCOME_NOT_FOUND:
+            default:
+                $this->messageManager->addErrorMessage(
+                    __('We could not verify this PayPal payment. Please try again.')
+                );
+
+                return $redirect->setPath('checkout/cart');
         }
     }
 }

@@ -19,6 +19,26 @@
                 <debug_enabled>0</debug_enabled>
                 <transfer_line_items>0</transfer_line_items>
                 <transfer_shipping>0</transfer_shipping>
+                <!-- ARCH D5 / D2 / D3 runtime thresholds -->
+                <reconcile_enabled>1</reconcile_enabled>
+                <reconcile_batch_size>100</reconcile_batch_size>
+                <!-- Backstop for rows that were already stale when written (module
+                     disabled for a while). Day-to-day exit is next_attempt_at +
+                     reconcile_count, not this window (ARCH 10.2.3). -->
+                <reconcile_window_hours>24</reconcile_window_hours>
+                <!-- ARCH 10.6.3: 6 rungs = 5 settle-capable + 1 observation-only.
+                     Cumulative 5/20/65/185/425/905 min; the 5th (425) is the last
+                     one inside Magento's 480 min automatic cancellation window. -->
+                <reconcile_max_attempts>6</reconcile_max_attempts>
+                <reuse_ttl_minutes>180</reuse_ttl_minutes>
+                <capture_claim_timeout_minutes>10</capture_claim_timeout_minutes>
+                <!-- Third time anchor: how long a pending_settlement (eCheck) row
+                     stays in scope, anchored on created_at (ARCH 10.2.3). -->
+                <settlement_window_days>30</settlement_window_days>
+                <!-- Gate E29: per-client burst damper for the three anonymous
+                     entry points (Start/ReturnAction/Cancel). 0 disables it, which
+                     is the right setting when the reverse proxy already throttles. -->
+                <rate_limit_per_minute>10</rate_limit_per_minute>
             </advanced>
         </mohan_paypalrest>
     </default>

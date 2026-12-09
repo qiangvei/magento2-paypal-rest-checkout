@@ -1,0 +1,34 @@
+{
+    "mohan_paypalrest_order": {
+        "column": {
+            "entity_id": true,
+            "order_id": true,
+            "store_id": true,
+            "paypal_order_id": true,
+            "paypal_capture_id": true,
+            "intent": true,
+            "state": true,
+            "paypal_status": true,
+            "capture_status": true,
+            "currency_code": true,
+            "amount_requested": true,
+            "amount_captured": true,
+            "attempt_seq": true,
+            "reconcile_count": true,
+            "rounding_delta": true,
+            "claimed_at": true,
+            "next_attempt_at": true,
+            "last_error": true,
+            "created_at": true,
+            "updated_at": true
+        },
+        "index": {
+            "MOHAN_PAYPALREST_ORDER_STATE_CREATED": true
+        },
+        "constraint": {
+            "PRIMARY": true,
+            "MOHAN_PAYPALREST_ORDER_PP_ID": true,
+            "MOHAN_PAYPALREST_ORDER_ID_SEQ": true
+        }
+    }
+}

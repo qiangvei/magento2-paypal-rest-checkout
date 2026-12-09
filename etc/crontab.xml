@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!--
+    ARCH D5: reconciliation fallback. Only runs when
+    mohan_paypalrest/advanced/reconcile_enabled = 1 (checked in Cron/Reconcile).
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Cron:etc/crontab.xsd">
+    <group id="default">
+        <job name="mohan_paypalrest_reconcile"
+             instance="Mohan\PaypalRest\Cron\Reconcile"
+             method="execute">
+            <schedule>*/5 * * * *</schedule>
+        </job>
+    </group>
+</config>

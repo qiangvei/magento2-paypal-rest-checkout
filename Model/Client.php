@@ -63,6 +63,11 @@ class Client
             'Authorization'   => 'Basic ' . base64_encode($clientId . ':' . $clientSecret),
             'Content-Type'    => 'application/x-www-form-urlencoded',
         ]);
+        // OAuth2 client-credentials grant (RFC 6749 §4.4): server-to-server, no user
+        // agent and no redirect URI, so there is deliberately no state or PKCE
+        // parameter - nothing can be bound to a browser session here. The only
+        // secret is the merchant's own client id/secret pair, sent as HTTP Basic
+        // over TLS, and it is never logged.
         $this->httpClient->post($this->baseUrl() . '/v1/oauth2/token', 'grant_type=client_credentials');
 
         $status   = $this->httpClient->getStatus();
@@ -120,33 +125,69 @@ class Client
      * Authenticated JSON POST. Returns [http_status, decoded_body_array].
      *
      * @param array<string,mixed> $payload
+     * @param string|null $requestId optional idempotency key, sent as
+     *        "PayPal-Request-Id" only when non-empty. Default null keeps the
+     *        previous wire behaviour byte for byte.
      * @return array{int, array<string,mixed>}
      * @throws \RuntimeException
      */
-    public function postJson(string $path, string $accessToken, array $payload): array
+    public function postJson(string $path, string $accessToken, array $payload, ?string $requestId = null): array
     {
-        $this->httpClient->setHeaders([
-            'Authorization' => 'Bearer ' . $accessToken,
-            'Content-Type'  => 'application/json',
-        ]);
-        $this->httpClient->post(
-            $this->baseUrl() . $path,
-            empty($payload) ? '{}' : (string)json_encode($payload)
-        );
-
-        $status       = $this->httpClient->getStatus();
-        $responseBody = $this->httpClient->getBody();
+        [$status, $decoded, $rawBody] = $this->postJsonRaw($path, $accessToken, $payload, $requestId);
 
         if ($status < 200 || $status >= 300) {
             throw new \RuntimeException(sprintf(
                 'PayPal API error %d for POST %s: %s',
                 $status,
                 $path,
-                $responseBody
+                $rawBody
             ));
         }
 
-        return [$status, json_decode($responseBody, true) ?? []];
+        return [$status, $decoded ?? []];
+    }
+
+    /**
+     * Authenticated JSON POST that never throws on an HTTP error status.
+     *
+     * Needed by the capture path: ARCH D3 branches on the HTTP status and on the
+     * "details[].issue" code (ORDER_ALREADY_CAPTURED, ORDER_NOT_APPROVED, ...),
+     * and ARCH D6 forbids turning an undeterminable response into an exception
+     * that a controller then treats as "cancel the order". The body is decoded on
+     * a best-effort basis; a malformed body yields null and must be treated as
+     * undeterminable by the caller.
+     *
+     * Transport failures (timeout, DNS, TLS) still throw from Curl.
+     *
+     * @param array<string,mixed> $payload
+     * @return array{0:int, 1:array<string,mixed>|null, 2:string} [status, decoded body, raw body]
+     * @throws \RuntimeException
+     */
+    public function postJsonRaw(
+        string $path,
+        string $accessToken,
+        array $payload,
+        ?string $requestId = null
+    ): array {
+        $headers = [
+            'Authorization' => 'Bearer ' . $accessToken,
+            'Content-Type'  => 'application/json',
+        ];
+        if ($requestId !== null && $requestId !== '') {
+            $headers['PayPal-Request-Id'] = $requestId;
+        }
+
+        $this->httpClient->setHeaders($headers);
+        $this->httpClient->post(
+            $this->baseUrl() . $path,
+            empty($payload) ? '{}' : (string)json_encode($payload)
+        );
+
+        $status       = (int)$this->httpClient->getStatus();
+        $responseBody = (string)$this->httpClient->getBody();
+        $decoded      = json_decode($responseBody, true);
+
+        return [$status, is_array($decoded) ? $decoded : null, $responseBody];
     }
 
     private function baseUrl(): string
