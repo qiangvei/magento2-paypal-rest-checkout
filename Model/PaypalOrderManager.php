@@ -171,10 +171,12 @@ class PaypalOrderManager
             throw new \RuntimeException('PaypalRest: cannot obtain a PayPal access token. ' . $e->getMessage(), 0, $e);
         }
 
-        $payload = $this->buildCreateOrderPayload($order, $attemptSeq, $amountRequested);
+        $payload = $this->buildCreateOrderPayload($order, $amountRequested);
         $this->debugLog('PayPal create-order request', [
             'order_id' => $incrementId,
             'attempt_seq' => $attemptSeq,
+            'invoice_id' => $payload['purchase_units'][0]['invoice_id'] ?? '',
+            'custom_id' => $payload['purchase_units'][0]['custom_id'] ?? '',
             'amount' => $this->amountValidator->describe($amountRequested, $currencyCode),
             'item_count' => count($payload['purchase_units'][0]['items'] ?? []),
             'has_breakdown' => isset($payload['purchase_units'][0]['amount']['breakdown']) ? 1 : 0,
@@ -201,6 +203,17 @@ class PaypalOrderManager
 
             if ($status >= 400 && $status < 500) {
                 // ARCH D6: a create-order 4xx proves that no funds moved.
+                if ($issue === 'DUPLICATE_INVOICE_ID') {
+                    $this->logger->error(sprintf(
+                        'PaypalRest create-order hit DUPLICATE_INVOICE_ID for order #%s (attempt %d). '
+                        . 'No funds moved; the buyer must not submit a second payment.',
+                        $incrementId,
+                        $attemptSeq
+                    ));
+                    throw new LocalizedException(
+                        __('This order has already been submitted to PayPal. Do not pay again; please contact the store if you need assistance.')
+                    );
+                }
                 throw new LocalizedException(
                     __('PayPal rejected this payment request. Please try again or choose a different payment method.')
                 );
@@ -309,16 +322,18 @@ class PaypalOrderManager
      * @param string $amountRequested already normalised for its currency
      * @return array<string,mixed>
      */
-    private function buildCreateOrderPayload(Order $order, int $attemptSeq, string $amountRequested): array
+    private function buildCreateOrderPayload(Order $order, string $amountRequested): array
     {
         $currencyCode = (string)$order->getOrderCurrencyCode();
+        $incrementId = (string)$order->getIncrementId();
 
         $purchaseUnit = [
-            'reference_id' => $order->getIncrementId(),
-            // ARCH D2: PayPal rejects a reused invoice_id (DUPLICATE_INVOICE_ID),
-            // so every attempt gets its own suffix. reference_id has no unique
-            // constraint and keeps the plain increment id for finance reporting.
-            'invoice_id' => sprintf('%s-%d', (string)$order->getIncrementId(), $attemptSeq),
+            'reference_id' => $incrementId,
+            // Match Magento core PayPal (INVNUM): the buyer sees the plain
+            // Magento increment id in PayPal. attempt_seq stays local to our
+            // link table; it must never be sent as part of the order number.
+            'invoice_id' => $incrementId,
+            'custom_id' => $incrementId,
             'amount' => [
                 'currency_code' => $currencyCode,
                 'value' => $amountRequested,

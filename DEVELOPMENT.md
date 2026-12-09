@@ -27,7 +27,7 @@
 
 | 项 | 值 |
 |---|---|
-| 模块根 | `/www/wwwroot/mg_249_1/app/code/Qiangvei/magento2-paypal-rest-checkout` |
+| 模块根（当前环境） | `/www/wwwroot/local.mg.com_249/app/code/Mohan/PaypalRest/` |
 | 模块名 | `Mohan_PaypalRest`（历史沿用，与目录名不一致；已记 P1，勿擅自改名） |
 | 支付方式 code | `mohan_paypalrest` |
 | 路由 | `mohanpaypalrest/express/{start,returnaction,cancel}` |
@@ -99,7 +99,7 @@ M  etc/{adminhtml/system.xml,config.xml,di.xml,module.xml}
 | P0 | 缺陷 | 已落地的修复 |
 |---|---|---|
 | P0-1 | 会话丢失即丢单：返回页只用 `checkoutSession->getLastRealOrder()`，PayPal 已扣款而 Magento 订单永久 `pending_payment` | 新增 link 表 `mohan_paypalrest_order`，`paypal_order_id` 唯一键；`ReturnAction`/`Cancel` 按 `token` 反查订单，不再依赖会话 |
-| P0-2 | 重复触发无幂等：Start 覆盖写 `paypal_order_id`；Return 可二次 capture | `PaypalOrderManager` create-or-reuse（180 分钟 TTL + 锁），`invoice_id` 带 `attempt_seq`；`CaptureService::captureOnce()` 用条件 UPDATE 的 `rowCount()` 抢 claim |
+| P0-2 | 重复触发无幂等：Start 覆盖写 `paypal_order_id`；Return 可二次 capture | `PaypalOrderManager` create-or-reuse（180 分钟 TTL + 锁），`invoice_id` / `custom_id` 传纯 `incrementId`（对齐 Magento 核心，见 ARCH §11）；`CaptureService::captureOnce()` 用条件 UPDATE 的 `rowCount()` 抢 claim |
 | P0-3 | capture 后未校验金额/币种 | `AmountValidator` 三段式：按币种精度规整 → `amount_requested` 落库 → capture 时零容差比对，按 `cause` 分流 `payment_review` |
 | P0-4 | 无兜底对账，孤儿单无人处理 | `etc/crontab.xml` + `Cron/Reconcile` + `Reconciler`，6 档退避、9 状态机、`orphan_captured` / `orphan_deleted` 终态 + critical 告警 |
 
@@ -154,7 +154,7 @@ M  etc/{adminhtml/system.xml,config.xml,di.xml,module.xml}
 ### 5.3 验收清单（怎么算完成）
 
 ```bash
-cd /www/wwwroot/mg_249_1/app/code/Qiangvei/magento2-paypal-rest-checkout
+cd /www/wwwroot/local.mg.com_249/app/code/Mohan/PaypalRest
 
 # 门禁脚本来自本机 Magento2.4 开发专家包（Windows 侧 Git Bash 执行）；没有该包时跳过门禁三行
 PKG="$(ls -d ~/.workbuddy/plugins/marketplaces/*/plugins/magento24-dev-expert 2>/dev/null | head -1)"

@@ -11,3 +11,7 @@
 | 2026-12-09 | E29 命中（"payment" 文案触发串） | 不在模块内加限流 | Magento 标准做法在 nginx/反代层；模块内限流会与 CDN/WAF 重复且难调 | 记 P1，交运维在反代配 |
 | 2026-12-09 | 契约冲突 1/2/3（D4 精度、D5 扫描使 S6 不可达、退避阶梯超窗口） | 交架构师以 §10 Amendment 裁定 | 契约唯一签发人不得由实现方或交付总监就地抹平 | 后端按修订实现增量 |
 | 2026-12-09 | E29（敏感端点无限流）口径 | 由「P1 转反代」改判为「P0，模块内轻量限流 + 反代层补充」 | 规则真身 templates/gates/gates_engineering.py:1135 已注册，owner=后端，且本模块有 3 条匿名支付路由，属规则适用对象而非误报 | 新增 Model/Throttle/RouteLimiter + 配置 rate_limit_per_minute；运维仍建议在 nginx 加 limit_req |
+| 2026-12-09 | 环境口径统一（docs/ARCH、docs/IMPL、PROJECT_STATE、DECISIONS） | 两份 docs 的【源码】【实测】证据标记为签署时另一环境 mg_249_1 的历史记录，当前环境 local.mg.com_249 事实以 PROJECT_STATE 为准 | 跨环境的授权、配置、版本事实不自动沿用；第 3 步环境操作须重新授权 | 已改 4 份文档，未改代码与环境 |
+| 2026-12-09 | 模块安装路径（用户拍板 A） | 由 `app/code/qiangvei/magento2-paypal-rest-checkout` 移到官方手工路径 `app/code/Mohan/PaypalRest/` | 模块名 / 命名空间 / 目录三者一致，psr-0 空前缀正常解析；软链与改根 composer.json 两个 hack 方案作废 | MG-M03 消解；类加载 bootstrap 实测 4/4 OK；项目 MEMORY.md 旧路径同步更新 |
+| 2026-12-09 | PayPal 后台订单号带 `-1`（用户拍板 A） | `invoice_id` / `custom_id` 改为纯 Magento `incrementId`，删除 `-attemptSeq` 后缀 | Magento 核心 `module-paypal` 即传纯订单号；ARCH §7-3 只是未验证假设，sandbox 实测同 invoice 连建两单均 201 | 改 `Model/PaypalOrderManager.php`；§7-3 由 NOT RUN 改为 DONE；历史三笔不可回改 |
+| 2026-12-09 | 文档与项目 MEMORY.md 同步 | 修正 ARCH D2/§7-3/§10.7、IMPL 对应条目、PROJECT_STATE、DEVELOPMENT 路径与 MEMORY.md | 避免代码与文档口径再次分叉 | 追加 ARCH §11 / IMPL §11，PROJECT_STATE 重写为当前环境事实 |

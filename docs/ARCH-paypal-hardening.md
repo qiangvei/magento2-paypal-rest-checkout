@@ -1,5 +1,7 @@
 # ARCH — PayPal REST 支付模块 P0 加固实现契约
 
+> **环境口径声明（2026-12-09 补记，team-lead）**：本文的环境锚点及全部【源码】/【实测】证据采自**另一环境** `/www/wwwroot/mg_249_1`（PHP 8.5.9 / MySQL 8.4.10），该环境已不在本机。当前执行环境为 `/www/wwwroot/local.mg.com_249`（Magento CLI 2.4.9 / PHP 8.5.8 / MySQL 8.4.11 / 库 `local_mg_com_249`）。本文结论作为历史契约记录保留，**不得直接当作当前环境的已核实事实**；当前环境事实以 `PROJECT_STATE.md` 为准，跨环境沿用版本、配置、授权须逐项复验。
+
 | 项 | 值 |
 |---|---|
 | 文档 | `docs/ARCH-paypal-hardening.md` |
@@ -7,14 +9,14 @@
 | 阶段 | Phase 3 · P0 加固 · **只定契约，不含实现代码** |
 | 架构决策人 | 陆承构（Magento 首席架构师） |
 | 状态 | Proposed（待后端实现 + QA 验证后转 Accepted，转 Accepted 后不可变，变更须新开 ADR） |
-| 环境锚点 | Magento 2.4.9（`magento/framework` 103.0.9、`module-sales` 103.0.9、`module-payment`/`module-checkout` 100.4.9）· PHP 8.5.9 · MySQL 8.4.10 |
+| 环境锚点（签署时另一环境 mg_249_1） | Magento 2.4.9（`magento/framework` 103.0.9、`module-sales` 103.0.9、`module-payment`/`module-checkout` 100.4.9）· PHP 8.5.9 · MySQL 8.4.10。当前执行环境 `local.mg.com_249`：Magento CLI 2.4.9 / PHP 8.5.8 / MySQL 8.4.11；见文首环境口径声明。 |
 | 本轮不触碰 | `vendor/magento/*`、`pub/static`、`generated`、`var`、`app/code/Qiangvei/{SeoAi,ScrollTop}`、其他第三方模块、任何 `Model`/`Controller`/`etc` 文件 |
 
 ## 核实声明
 
 本文出现的每个 Magento 标识符，标注了核实来源：
 
-- **【源码】** = 在 `/www/wwwroot/mg_249_1/vendor/magento/*` 中逐行读过；
+- **【源码】** = 在签署时另一环境 `/www/wwwroot/mg_249_1/vendor/magento/*` 中逐行读过（该环境已不在本机；证据作历史保留，**不可当作当前环境 `local.mg.com_249` 的已核实事实**）；
 - **【实测】** = 在本实例以只读方式跑过（`php -r` / `SELECT` / `-l` 语法检查）；
 - **【外部】** = PayPal 官方文档，非 Magento 源码，已注明 URL；
 - **【待核实】** = 未验证，实现前必须补验证，附验证方法。
@@ -26,6 +28,8 @@ PayPal 侧的 issue code 与幂等头属【外部】，其**在 sandbox 的实�
 ## 1. 背景
 
 ### 1.1 现场事实（A 级）
+
+> 以下为**签署时环境 mg_249_1** 的现场事实，非当前环境现状；当前环境状态见 `PROJECT_STATE.md`。
 
 | 事实 | 证据 |
 |---|---|
@@ -114,7 +118,7 @@ PayPal 侧的 issue code 与幂等头属【外部】，其**在 sandbox 的实�
 **代价。**
 1. 引入 `LockManagerInterface` 依赖（已核实 `app/etc/di.xml:38` 把 `Magento\Framework\Lock\LockManagerInterface` 绑定到 `Magento\Framework\Lock\Proxy`，无需我们写 preference）。
 2. 180 分钟 TTL 是经验值：TTL 内若 PayPal 单已失效，用户会看到 PayPal 侧过期页并返回重试；此时 TTL 内仍会复用死单 —— 可接受（用户重试成本 = 一次点击），换来的是零额外 API 调用。
-3. **必须改 `invoice_id` 生成规则。** PayPal 对 `invoice_id` 重复直接拒绝（`DUPLICATE_INVOICE_ID`，422）【外部】PayPal Help《Understanding Error: Unprocessable entity》。现 `Start.php:62` 把 `invoice_id` 固定为 `incrementId`，一旦为同一订单创建第二张 PayPal order（TTL 超期后）就会撞。改为 `invoice_id = sprintf('%s-%d', $incrementId, $attemptSeq)`，`reference_id` 保持 `$incrementId` 不变（`reference_id` 无唯一约束）。代价：PayPal 后台看到的 invoice 号带序号后缀，财务对账需按前缀匹配 —— 写入运维交接说明。
+3. **`invoice_id` 与 Magento 订单号对齐。** 按 Magento 核心 `module-paypal`（NVP `INVNUM` = `getIncrementId()`）传**纯 `incrementId`**，不带 `attemptSeq`；`custom_id` 同为纯 `incrementId`，`reference_id` 保持纯 `incrementId`。`attempt_seq` 只留在本地 link 表用于并发去重与审计，不进入发往 PayPal 的订单号。原「必须加后缀」源于 §7-3 的未验证假设；2026-12-09 sandbox 实测同 `invoice_id` 连建两单均 201 且不拒，详见 §11。
 
 ### D3 ReturnAction 幂等：**先查本地、再调 PayPal**；本地 `state = captured` 直接短路上成功页；抢 claim 用条件 UPDATE 的行数判定
 
@@ -285,7 +289,7 @@ SELECT l.entity_id, l.order_id, l.paypal_order_id, l.paypal_capture_id,
 | `currency_code` | `varchar(3)` | N | — | 创建时送出币种（= order_currency_code） |
 | `amount_requested` | `decimal(20,4)` | N | — | 创建时送出金额（= grand_total） |
 | `amount_captured` | `decimal(20,4)` | Y | — | PayPal 回报的 capture 金额 |
-| `attempt_seq` | `smallint unsigned` | N | 1 | 同一 order 的第几次 PayPal 尝试；用于 `invoice_id` 与并发去重 |
+| `attempt_seq` | `smallint unsigned` | N | 1 | 同一 order 的第几次 PayPal 尝试；仅用于并发去重与审计，不进入发往 PayPal 的订单号 |
 | `reconcile_count` | `smallint unsigned` | N | 0 | 已对账次数 |
 | `next_attempt_at` | `timestamp` | Y | — | 退避控制；NULL = 立即允许 |
 | `last_error` | `varchar(255)` | Y | — | 只存 issue code + 金额摘要 |
@@ -403,7 +407,7 @@ $order   = $this->orderRepository->get($orderId);   // OrderRepositoryInterface�
 
 | 文件 | 改动 | 一句话职责 |
 |---|---|---|
-| `Controller/Express/Start.php` | 改 | 保留会话取单（唯一合法内跳入口）；删除内联的 create-order 与 `setAdditionalInformation` 逻辑，改为 `PaypalOrderManager->getOrCreate()` 后 302；`invoice_id` 改带 `attempt_seq`；**禁止**接受任何 URL 参数指定订单（防越权枚举）；create 阶段失败仍可 cancel（确定未收款） |
+| `Controller/Express/Start.php` | 改 | 保留会话取单（唯一合法内跳入口）；删除内联的 create-order 与 `setAdditionalInformation` 逻辑，改为 `PaypalOrderManager->getOrCreate()` 后 302；`invoice_id` / `custom_id` 传纯 `incrementId`（见 §11）；**禁止**接受任何 URL 参数指定订单（防越权枚举）；create 阶段失败仍可 cancel（确定未收款） |
 | `Controller/Express/ReturnAction.php` | 改 | 改为 token→link 反查（去 session 依赖）；加 D3 幂等短路；capture 委托 `CaptureService`；删掉内联开发票/建交易/邮件；按 D6 拆分异常分支；**删除"任何异常都 cancel"** |
 | `Controller/Express/Cancel.php` | 改 | 改为 token→link 反查；只把 link 置 `abandoned`；仅当 link 未曾 `captured` 且订单 `canCancel()` 时取消订单（修"capture 成功后被 Cancel 链接取消"） |
 | `Model/Client.php` | 改 | `postJson()` 增加可选 `?string $requestId = null` 参数，非空时在 `setHeaders()` 里追加 `PayPal-Request-Id`；不改其它方法签名与默认行为 |
@@ -457,13 +461,13 @@ $order   = $this->orderRepository->get($orderId);   // OrderRepositoryInterface�
 
 ## 7. 待后端 / 运维确认项
 
-> 每条给验证方法。**未闭环前不得进入实现**（尤其 7-1、7-2、7-3，它们决定 D3 的异常分支与 D2 的 `invoice_id` 方案是否正确）。
+> 每条给验证方法。**未闭环前不得进入实现**（尤其 7-1、7-2；7-3 已于 2026-12-09 sandbox 实测闭环，结论见 §11）。
 
 | # | 待确认 | 影响 | 验证方法 |
 |---|---|---|---|
 | 7-1 | Orders v2 的 `POST /v2/checkout/orders/{id}/capture` 是否受 `PayPal-Request-Id` 幂等保护【外部】PayPal《API idempotency》明确"Not all APIs support this header"，需确认 capture-order 在支持清单内 | D3 的唯一兜底防线 | sandbox：同一 `paypal_order_id` 用**相同** `PayPal-Request-Id` 连发两次 capture，期望第二次返回 201/200 且**不产生第二笔 capture**；若第二次报错，则退化方案是"仅靠本地 claim + `ORDER_ALREADY_CAPTURED` 补齐"，需回来改 D3 措辞 |
 | 7-2 | 422 响应体结构是否为 `{"name":"UNPROCESSABLE_ENTITY","details":[{"issue":"ORDER_ALREADY_CAPTURED"}]}`【外部】PayPal Help《Understanding Error: Unprocessable entity》 | D3 异常分支表的匹配条件 | sandbox：对已 capture 的单再发一次 capture（**不带** `PayPal-Request-Id`），抓取完整响应体 |
-| 7-3 | 同一 Magento 订单第二次创建 PayPal order 时，`invoice_id` 重复是否真的被拒（`DUPLICATE_INVOICE_ID`） | D2 的 `invoice_id = incrementId + '-' + attemptSeq` 是否必需 | sandbox：用同一 `invoice_id` 创建两张 order，观察是否 422 |
+| 7-3 | ~~同一 Magento 订单第二次创建 PayPal order 时，`invoice_id` 重复是否真的被拒~~ **已闭环（2026-12-09 sandbox）** | 同 `invoice_id=DEV-000000004` 连建两张 order 均 201，GET 两单 invoice/custom/reference 全相同 → 不拒绝重复，无需 `-attemptSeq` | sandbox 实测：order `9TK8716473696103A`、`2WP64390X0463493D`，仅 CREATED，未 capture（见 §11） |
 | 7-4 | `Magento\Framework\Lock\Proxy` 在本实例的锁后端是否为 `Database` 或 `Cache`，`lock($name, 5)` 是否可用（Redis/DB 均可用，但需确认后端未配成 `FileLock` 之类的低可用实现） | D2 的锁 | 读 `app/etc/env.php` 的 `lock` 段 + 在 `bin/magento` 上下文跑一次 `lockManager->lock('probe', 1)`（由运维执行） |
 | 7-5 | cron 是否真的在跑：`bin/magento cron:install` 或系统 crontab 是否有 `cron:run` | **D5 全部失效**（P0-4 等于没修） | 运维执行 `crontab -l -u www` 与 `SELECT * FROM cron_schedule WHERE job_code='mohan_paypalrest_reconcile'` |
 | 7-6 | `magento/module-cron` 在 2.4.9 的实际版本号（用于 `composer.json` 约束） | 5.2 的 composer 改动 | 读本实例 `composer.lock` 中 `magento/module-cron` 的 `version` |
@@ -490,7 +494,7 @@ $order   = $this->orderRepository->get($orderId);   // OrderRepositoryInterface�
 
 ## 9. 与团队其它角色的交接
 
-- **后端（magento24-dev-expert-backend）**：按 §5 清单实现；§5.4 顺序不得调整；§7 中 7-1/7-2/7-3/7-7 需先拿到 sandbox 实测结论再定 D3 分支的最终代码；**不得**在 `Controller` 里直接写订单状态（D7）；**不得**恢复"任何异常都 cancel"（D6）。
+- **后端（magento24-dev-expert-backend）**：按 §5 清单实现；§5.4 顺序不得调整；§7 中 7-1/7-2/7-7 需先拿到 sandbox 实测结论再定 D3 分支的最终代码（7-3 已闭环，见 §11）；**不得**在 `Controller` 里直接写订单状态（D7）；**不得**恢复"任何异常都 cancel"（D6）。
 - **QA（magento24-dev-expert-qa）**：至少覆盖 6 个用例 —— ① 会话丢失后从 PayPal 返回仍能成功入账（P0-1）；② 返回页刷新 5 次仍只有 1 笔 capture、1 张发票（P0-2）；③ 并发两个返回请求只产生 1 笔 capture（D3 claim）；④ 构造金额不符的 capture 只落 `payment_review` 且不开发票（P0-3）；⑤ 模拟"PayPal COMPLETED、Magento 仍 pending_payment"由 cron 收敛（P0-4）；⑥ 8 小时窗口前后订单被 `CleanExpiredOrders` 取消时落 `orphan_captured` 并 critical 告警（S6）。
 - **运维（magento24-dev-expert-devops）**：`setup:upgrade` 建表；确认 7-5（cron 真的在跑）、7-10（日志可写）；不要动 `sales/orders/delete_pending_after` 全局值（除非产品另行决策）。
 
@@ -960,8 +964,26 @@ final class ReconcilePlan
 这条也是 §10.3 里"仅订单行不存在而 PayPal 无 capture ⇒ `abandoned`"成立的前提，一并记录在此以免将来被误改。
 ### 10.7 本次修订未触及的部分（明确边界）
 
-- D1（反查表）、D2（Start 幂等与 `invoice_id`）、D3（claim 机制与幂等短路）、D6（失败处置）、D7（单一写入点）**结论全部不变**。
+- D1（反查表）、D3（claim 机制与幂等短路）、D6（失败处置）、D7（单一写入点）**结论全部不变**；D2 的 Start 幂等结论不变，但其 `invoice_id` 子项已按 §11 修订为纯订单号。
 - §4.2 的 PayPal↔订单映射表除新增 `orphan_deleted` 一行外不变。
 - §6「明确不做什么」、§8「风险登记」的既有条目不变；§8 的"双 capture"一条的缓解条件按 10.2.7 更新为"单事务 + `FOR UPDATE` 复读"。
 - §7 原有 12 条待确认项全部保留，10.5 为**追加**而非替换。
 - 已就地收口两处正文，避免新口径与旧正文形成新的 C4 型矛盾：D5 正文的"超 24 h ⇒ `abandoned`"改为"第 6 档 905 min 收口"；§4.1 状态图中 `abandoned` 的注记同步更新。§10.2.4 分动作表同一行亦已同步。
+
+---
+
+## 11. Post-install amendment：invoice_id 对齐 Magento 核心（2026-12-09，用户拍板 A）
+
+**背景。** 用户在 PayPal 后台看到 `DEV-000000001` 显示为 `DEV-000000001-1`。实测 PayPal `GET /v2/checkout/orders/{id}`：三笔订单 `invoice_id` 均带 `-1`，`reference_id` 为纯订单号，`custom_id` 为空。
+
+**纠错。** 原 D2「代价 3」把「重复 invoice_id 必被 PayPal 拒绝」当成既定事实，但 §7-3 从未实测；且 Magento 核心 `module-paypal` 明确传纯订单号（`Model/Express.php:689 setInvNum($order->getIncrementId())`、`Model/Express/Checkout.php:505`、`Model/Pro.php:269`；NVP `INVNUM` 即 Orders v2 `invoice_id`）。此前的后缀方案错误。
+
+**实测（A 级，当前环境 sandbox）。** 以同一 `invoice_id=DEV-000000004` 连建两张 PayPal order，均返回 HTTP 201；反查 `9TK8716473696103A` 与 `2WP64390X0463493D`，`invoice_id` / `custom_id` / `reference_id` 全部相同。结论：本 sandbox 账户不拒绝重复 `invoice_id`，`-attemptSeq` 后缀没有必要。两张订单仅 `CREATED`，未 capture。
+
+**裁定。**
+- `invoice_id` = 纯 Magento `incrementId`；`custom_id` = 纯 Magento `incrementId`；`reference_id` 保持纯 `incrementId`。
+- `attempt_seq` 只留在本地 link 表，用于并发去重与审计，**不得进入发往 PayPal 的订单号**。
+- 若线上账户启用 invoice_id 唯一性校验而返回 `DUPLICATE_INVOICE_ID`：按 D6 作为确定的 4xx 拒绝处理，明确提示「已提交过 PayPal，请勿重复支付」，写 error 日志，不扣款、不自动取消订单。
+- 历史三笔 `DEV-000000001`~`003` 已 CAPTURED，PayPal 侧无法回改；新订单才生效。
+
+**落盘。** `Model/PaypalOrderManager.php`（备份 `/tmp/PaypalOrderManager.php.bak-invoice-20261209`），php -l 通过；反射验证 payload 三字段相等；`cache:flush` 完成。§7-3 由 NOT RUN 改为 DONE。

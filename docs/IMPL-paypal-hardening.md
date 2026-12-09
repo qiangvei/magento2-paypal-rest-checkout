@@ -1,11 +1,13 @@
 # IMPL — PayPal REST P0 加固实现注记
 
+> **环境口径声明（2026-12-09 补记，team-lead）**：§1–§9 的实现与验证结论采自**另一环境** `/www/wwwroot/mg_249_1`（PHP 8.5.9 / MySQL 8.4.10），该环境已不在本机。当前执行环境为 `/www/wwwroot/local.mg.com_249`（Magento CLI 2.4.9 / PHP 8.5.8 / MySQL 8.4.11）。§1–§9 的【源码】【实测】证据与代码基线描述仅对签署时点有效，**不得直接当作当前环境的已核实事实**；当前环境事实以 `PROJECT_STATE.md` 为准。当前代码基线为 git HEAD `57e035f`（P0 加固已提交）。
+
 | 项 | 值 |
 |---|---|
 | 文档 | `docs/IMPL-paypal-hardening.md`（本轮唯一新增文档，ARCH 未改动） |
 | 依据 | `docs/ARCH-paypal-hardening.md`（Proposed）· §3 数据模型 / §4 状态机 / §5.1-5.2 清单 / §5.4 顺序 / §6 范围 |
 | 实现人 | 柯可靠（Magento 后端工程师） |
-| 环境 | Magento 2.4.9 · PHP 8.5.9（CLI `/www/server/php/85/bin/php`）· MySQL 8.4.10 |
+| 环境（实现时另一环境 mg_249_1） | Magento 2.4.9 · PHP 8.5.9（CLI `/www/server/php/85/bin/php`）· MySQL 8.4.10。当前执行环境 `local.mg.com_249`：Magento CLI 2.4.9 / PHP 8.5.8 / MySQL 8.4.11；见文首环境口径声明。 |
 | 本轮未执行 | `setup:upgrade`、`setup:di:compile`、启用模块、任何 DB 写入、`cron:run`、`git commit` |
 | 代码基线 | `fe6fca6`；工作区改动 = 8 改 + 11 增（见 §1） |
 
@@ -25,7 +27,7 @@
 | `Model/AmountValidator.php` | D4 纯函数：`toScaled`（scale=4 整数）、`amountsEqual`、`currenciesEqual`、`isMatch`、`normalize`（→ 4dp）、`formatForPaypal`（→ 2dp）、`describe`（日志安全串） | 无依赖，可单测 |
 | `Model/CaptureResult.php` | **偏差新增**：`captureOnce(): CaptureResult` 的返回类型（§5.1 未分配文件）；11 个 outcome 常量 + `isSuccessFamily()` | 无 |
 | `Model/CaptureService.php` | **唯一** capture 入口。`captureOnce()`（D3 全流程）、`settleAlreadyCaptured()`（D3 `ORDER_ALREADY_CAPTURED` 补齐 / D5 `COMPLETED`）、`settlePendingSettlement()`（D5 eCheck 轮询）；D4 校验、D7 落账（交易/发票/状态/邮件） | 读 `capture_claim_timeout_minutes`；无缓存 |
-| `Model/PaypalOrderManager.php` | D2 create-or-reuse 编排；**唯一**持有 `LockManagerInterface` 与 `POST /v2/checkout/orders` 的地方；`invoice_id = {incrementId}-{attemptSeq}`；原 `Start` 的 line items / shipping / 金额组装整体迁入 | 读 `sandbox`、`debug_enabled`、`transfer_line_items`、`transfer_shipping`、`reuse_ttl_minutes`；锁名 `mohan_paypalrest_start_{orderId}`，`lock(...,5)`，`finally` 释放 |
+| `Model/PaypalOrderManager.php` | D2 create-or-reuse 编排；**唯一**持有 `LockManagerInterface` 与 `POST /v2/checkout/orders` 的地方；`invoice_id` / `custom_id` = 纯 `incrementId`（见 §11）；原 `Start` 的 line items / shipping / 金额组装整体迁入 | 读 `sandbox`、`debug_enabled`、`transfer_line_items`、`transfer_shipping`、`reuse_ttl_minutes`；锁名 `mohan_paypalrest_start_{orderId}`，`lock(...,5)`，`finally` 释放 |
 | `Model/Reconciler.php` | D5 扫描逐条决策 + 退避（5/15/60/240/1440 分钟）+ `last_error` + `addMajor`；**不写订单状态**，全部委托 CaptureService | 阈值由 `Cron/Reconcile` 传入 |
 | `Cron/Reconcile.php` | cron 入口：熔断开关 `reconcile_enabled` + 4 个阈值 → `Reconciler::run()`；无业务判断 | 读 `mohan_paypalrest/advanced/*` |
 | `etc/db_schema_whitelist.json` | **偏差新增**：`db_schema.xml` 的声明快照（18 列 / 1 索引 / 3 约束），由 `db_schema.xml` 派生，与 `setup:db-declaration:generate-whitelist` 输出同构 | 供 `Diff::canBeRegistered()` 在**破坏性**变更时比对；新建表阶段不参与判定，故不影响 `setup:upgrade` |
@@ -34,7 +36,7 @@
 
 | 文件 | 改动要点 |
 |---|---|
-| `Controller/Express/Start.php` | 只剩「会话取单 → `PaypalOrderManager::getRedirectUrl()` → 302」。删除内联 create-order、`setAdditionalInformation`、payload 组装、`invoice_id=incrementId`；**删除 catch 里"任何异常都 cancel"**，改为三档（见 §3.2）。不接受任何请求参数（防越权枚举）。构造参数保留 `debugLogger`，以维持既有 `etc/di.xml` 的 `<type>` 装配 |
+| `Controller/Express/Start.php` | 只剩「会话取单 → `PaypalOrderManager::getRedirectUrl()` → 302」。删除内联 create-order、`setAdditionalInformation`、payload 组装；`invoice_id` / `custom_id` 统一由 `PaypalOrderManager` 传纯 `incrementId`（见 §11）；**删除 catch 里"任何异常都 cancel"**，改为三档（见 §3.2）。不接受任何请求参数（防越权枚举）。构造参数保留 `debugLogger`，以维持既有 `etc/di.xml` 的 `<type>` 装配 |
 | `Controller/Express/ReturnAction.php` | 改为 `token` → link 表反查（**去掉 `getLastRealOrder()`**）；capture 全权委托 `CaptureService::captureOnce()`；删除内联 `transactionBuilder` / `prepareInvoice` / `setState` / `orderSender`；**删除"任何异常都 cancel"**；按 `CaptureResult` 的 11 个 outcome 映射跳转与文案。`CheckoutSession` 仅保留 `restoreQuote()` |
 | `Controller/Express/Cancel.php` | `token` → link 反查；仅 `created` 走受保护的 `markAbandoned`（抢到才取消订单）；`failed` 为终态、不改 link 但可取消订单；`captured` / `capturing` / `pending_settlement` / `amount_mismatch` / `orphan_captured` 一律不碰订单 |
 | `Model/Client.php` | `postJson()` 增加可选 `?string $requestId = null`，非空时追加 `PayPal-Request-Id`；**默认 null 时行为逐字节不变**；新增 `postJsonRaw()`（见 §2 偏差 2） |
@@ -155,7 +157,7 @@
 |---|---|---|
 | 7-1 capture 是否支持 `PayPal-Request-Id` | **未实测** | 主防线是本地 claim；该头是附加保护。若不支持，行为退化为「claim + `ORDER_ALREADY_CAPTURED` 补齐」，不会二次扣款（第二次会被 PayPal 拒为 `ORDER_ALREADY_CAPTURED`，进入补齐） |
 | 7-2 422 响应体结构 | **未实测** | `extractIssue()` 同时读 `details[].issue` 与 `name`，两者都取不到则归入"未分类 4xx → 不可判定"，保守保留订单 |
-| 7-3 `DUPLICATE_INVOICE_ID` | **未实测** | 已按契约给 `invoice_id` 加 `-{attemptSeq}` 后缀；即便 PayPal 不校验，逻辑也无副作用 |
+| 7-3 `DUPLICATE_INVOICE_ID` | **已闭环（2026-12-09 sandbox）** | 实测同 `invoice_id` 连建两单均 201、不拒绝；代码已改为纯 `incrementId` + `custom_id`，保留重复发票专门报错分支（见 §11） |
 | 7-5 cron 是否在跑 | **确认停摆**（系统 crontab 用 PHP 8.4，vendor 要求 ≥8.5） | `crontab.xml` 已写对；**P0-4 的运行验证 = NOT RUN**，需运维修 PHP 版本后验收 |
 | 7-8 零/3 位小数币种 | **未实测** | 见 §4 冲突 1 |
 | 7-9 eCheck `PENDING` 是否可能出现 | **未实测** | `pending_settlement` 分支已实现；若确认不可能，删分支即可（属收缩） |
@@ -186,7 +188,7 @@
 - **QA-4** 正常 capture 成功后**刷新返回页 5 次** → 期望：`sales_payment_transaction` 只有 1 条 `capture`，`sales_invoice` 只有 1 张，订单邮件 1 封；第 2–5 次**不产生任何 PayPal 请求**（`debug_enabled=1` 时 `mohan_paypalrest.log` 应无新的 create/capture 记录，可用 sandbox 请求计数佐证）。
 - **QA-5（并发）** 两个终端**同时**请求同一个返回 URL（间隔 < 100ms）→ 期望：一方 `captured`、一方 `in_progress`（页面提示"处理中"），**总计 1 笔 capture、1 张发票**；link 表最终 `captured`。
 - **QA-6（并发 Start）** 同一订单**同时**两次 `mohanpaypalrest/express/start` → 期望：只新增 1 行 link（`attempt_seq=1`），另一请求复用同一个 `paypal_order_id`；若出现第二张 PayPal 单，日志应有 `lost the attempt_seq race` warning 且用户被送往**同一** `token`。
-- **QA-7（重复 Start）** 30 分钟内连续 3 次进入 Start → 期望：始终复用同一个 `paypal_order_id`，`attempt_seq` 恒为 1；把 `reuse_ttl_minutes` 改成 1 后再试 → 新建 `attempt_seq=2`，PayPal 后台 `invoice_id` 为 `{incrementId}-2`，**不报 `DUPLICATE_INVOICE_ID`**（对应 7-3）。
+- **QA-7（重复 Start）** 30 分钟内连续 3 次进入 Start → 期望：始终复用同一个 `paypal_order_id`，`attempt_seq` 恒为 1；把 `reuse_ttl_minutes` 改成 1 后再试 → 新建 `attempt_seq=2`，PayPal 后台 `invoice_id` 仍为**纯 `{incrementId}`（无后缀）**，`custom_id` 同为 `{incrementId}`，**不报 `DUPLICATE_INVOICE_ID`**（7-3 已实测闭环，见 §11）。
 
 ### P0-3 金额/币种校验
 - **QA-8** sandbox 用折扣/改价使 `grand_total` 与 PayPal capture 金额不等（例如下单后后台改价，或直接用 3–4 位小数总价）→ 期望：link `amount_mismatch`，订单 `payment_review`，**无发票、无 capture 交易**，后台通知 `addCritical`，状态历史注释含两侧金额。
@@ -468,7 +470,7 @@ DECISIONS.md 里统一（我未改该文件，避免越权）。**代码内不�
 |---|---|---|
 | 7-1 | `PayPal-Request-Id` 是否支持 capture 端点 | NOT RUN（无凭据） |
 | 7-2 | 422 响应体是否含 `details[].issue` | NOT RUN |
-| 7-3 | `DUPLICATE_INVOICE_ID` 触发条件 | NOT RUN |
+| 7-3 | `DUPLICATE_INVOICE_ID` 触发条件 | DONE（2026-12-09 sandbox；同 invoice 连建两单均 201，见 §11） |
 | 7-5 | cron 实际运行（系统 crontab PHP 8.4 与站点 8.5 不一致） | BLOCKED |
 | 7-9 | eCheck `PENDING` → `COMPLETED` 全链路 | NOT RUN |
 | 7-10 | `var/log/mohan_paypalrest.log` 可写性 | NOT RUN |
@@ -495,3 +497,35 @@ C4 增量（架构师直发，team-lead 判定作废并合并中）：
 - 上一轮误把 §9 写到 `/tmp/IMPL-paypal-hardening.md`（临时目录，重启即失），已在本轮并入项目。
 - `DECISIONS.md` 中已存在 2026-12-09 的 E29 条目（"不在模块内加限流"），本轮只引用、未改动；
   如需把"记 P1"改成"WAIVED / 反代层 owner"，由 team-lead 在该文件登记。
+
+
+---
+
+## 10. 环境口径统一与 E29 口径裁决（2026-12-09，team-lead 补记）
+
+### 10.1 环境口径
+§1–§9 的实现与验证结论采自另一环境 `/www/wwwroot/mg_249_1`（PHP 8.5.9 / MySQL 8.4.10），该环境已不在本机。当前执行环境为 `/www/wwwroot/local.mg.com_249`（Magento CLI 2.4.9 / PHP 8.5.8 / MySQL 8.4.11 / 库 `local_mg_com_249`）。§1–§9 中的【源码】【实测】证据作为历史记录保留，**不得直接当作当前环境的已核实事实**；当前环境事实以 `PROJECT_STATE.md` 为准。
+
+### 10.2 E29 口径统一（覆盖 §9.5 的 WAIVED 表述）
+§9.5 将 E29 记为「范围外豁免（WAIVED，owner=运维反代层）」，与 `DECISIONS.md` 最新条目冲突。现统一如下：
+
+- **最终口径**：E29 判为 **P0**，`owner = 后端`；模块内轻量限流 `Model/Throttle/RouteLimiter.php` + 配置项 `rate_limit_per_minute` 已实现并落盘（git HEAD `57e035f`）。
+- **反代层**：nginx `limit_req` 为补充手段，由运维承接，**不是**模块内限流的替代。
+- **适用范围**：仅本模块 3 条匿名支付路由（Start / ReturnAction / Cancel）为规则适用对象；§9.5 表中其余 10 处为规则实现缺陷（正则跨行伪命中），不构成需修复的端点。
+- **§9.5 的 WAIVED 表述作废**，以本节为准。
+
+### 10.3 C4 增量状态更正
+§9.7 记载「C4 挂起未执行、`Model/ReconcilePlan.php` 未新增」。当前环境 git HEAD `57e035f` 中 `Model/ReconcilePlan.php` **已存在**，说明 C4 增量已在 §9 落盘后补做。§9.7 的记载仅对 §9 签署时点有效，当前状态以代码为准。
+
+### 10.4 严禁项
+本次口径统一**未执行**任何环境操作：`setup:upgrade`、`setup:di:compile`、修 cron 指向、保存支付配置、sandbox 调用全部 NOT RUN。第 3 步须待用户备好凭据并单独授权。
+
+---
+
+## 11. invoice_id 修复实施记录（2026-12-09，用户拍板 A）
+
+- **改动文件**：`Model/PaypalOrderManager.php`（备份 `/tmp/PaypalOrderManager.php.bak-invoice-20261209`）。`php -l` 通过，`cache:flush` 完成。
+- **代码变更**：`buildCreateOrderPayload()` 去掉 `attemptSeq` 入参；`invoice_id` 与 `custom_id` 均改为纯 `incrementId`；debug create-order 日志新增 `invoice_id` / `custom_id` 两个字段；新增 `DUPLICATE_INVOICE_ID` 专门分支（明确提示、error 日志、不扣款、不自动取消订单）。
+- **验证**：反射调用 payload 组装，`invoice_id = custom_id = reference_id = DEV-000000003`；PayPal `GET /v2/checkout/orders/{id}` 反查同 `invoice_id` 两单 `9TK8716473696103A` / `2WP64390X0463493D` 字段一致，均 HTTP 201 未被拒。
+- **§7-3 状态**：NOT RUN → **DONE**（本 sandbox 账户不拒绝重复 `invoice_id`，后缀方案无必要）。
+- **未做**：模块内无 Test 目录与 PHPUnit 配置，未新增单测文件；以反射 + PayPal 实单反查替代。历史三笔 `DEV-000000001`~`003` 已 CAPTURED，PayPal 侧 invoice_id 无法回改。
