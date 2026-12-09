@@ -14,6 +14,8 @@
         <mohan_paypalrest>
             <api>
                 <sandbox>0</sandbox>
+                <webhook_id></webhook_id>
+                <skip_verification_sandbox>0</skip_verification_sandbox>
             </api>
             <advanced>
                 <debug_enabled>0</debug_enabled>
@@ -39,6 +41,9 @@
                      entry points (Start/ReturnAction/Cancel). 0 disables it, which
                      is the right setting when the reverse proxy already throttles. -->
                 <rate_limit_per_minute>10</rate_limit_per_minute>
+                <!-- Separate, looser budget for the webhook endpoint: PayPal
+                     retries must not be throttled by the buyer-facing limit. -->
+                <webhook_rate_limit_per_minute>60</webhook_rate_limit_per_minute>
             </advanced>
         </mohan_paypalrest>
     </default>

@@ -56,4 +56,21 @@
             <argument name="debugLogger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
         </arguments>
     </type>
+
+    <!-- Webhook endpoints share the module's dedicated log channel. -->
+    <type name="Mohan\PaypalRest\Controller\Webhooks\Index">
+        <arguments>
+            <argument name="logger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
+    <type name="Mohan\PaypalRest\Model\Webhook\Verifier">
+        <arguments>
+            <argument name="logger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
+    <type name="Mohan\PaypalRest\Model\Webhook\EventProcessor">
+        <arguments>
+            <argument name="logger" xsi:type="object">Mohan\PaypalRest\Model\Logger\PaypalRest</argument>
+        </arguments>
+    </type>
 </config>

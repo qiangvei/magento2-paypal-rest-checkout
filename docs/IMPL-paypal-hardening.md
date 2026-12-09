@@ -529,3 +529,83 @@ C4 增量（架构师直发，team-lead 判定作废并合并中）：
 - **验证**：反射调用 payload 组装，`invoice_id = custom_id = reference_id = DEV-000000003`；PayPal `GET /v2/checkout/orders/{id}` 反查同 `invoice_id` 两单 `9TK8716473696103A` / `2WP64390X0463493D` 字段一致，均 HTTP 201 未被拒。
 - **§7-3 状态**：NOT RUN → **DONE**（本 sandbox 账户不拒绝重复 `invoice_id`，后缀方案无必要）。
 - **未做**：模块内无 Test 目录与 PHPUnit 配置，未新增单测文件；以反射 + PayPal 实单反查替代。历史三笔 `DEV-000000001`~`003` 已 CAPTURED，PayPal 侧 invoice_id 无法回改。
+
+## 12. Webhook implementation record (2026-12-09 22:30 CST)
+
+### 12.1 Files
+| File | Change |
+|---|---|
+| `Controller/Webhooks/Index.php` | NEW. `HttpPostActionInterface` + `CsrfAwareActionInterface`; raw body; 400/429/503/200 |
+| `Model/Webhook/Verifier.php` | NEW. verify-signature call, fail-closed checks, sandbox-only opt-out |
+| `Model/Webhook/EventProcessor.php` | NEW. event claim / dispatch / idempotency / audit |
+| `etc/db_schema.xml` + `etc/db_schema_whitelist.json` | NEW table `mohan_paypalrest_webhook_event` |
+| `etc/adminhtml/system.xml` + `etc/config.xml` | 3 new config fields, defaults 0 / empty / 60 |
+| `etc/di.xml` | 3 new logger bindings to the module channel |
+| `Model/Throttle/RouteLimiter.php` | `webhook` route code with its own 60/min budget |
+
+### 12.2 Verification
+`php -l` on all 4 touched PHP files OK; all 4 XML files parse; whitelist JSON
+parses; effective config read via ScopeConfig: `sandbox=1`,
+`skip_verification_sandbox=0`, `webhook_rate_limit_per_minute=60`.
+Class load: all 3 new classes OK. Route verified over HTTP on the real base URL.
+
+### 12.3 Rollback
+`git checkout -- <files>`; delete the three new files; `DROP TABLE
+mohan_paypalrest_webhook_event`; remove the 3 config rows. Full pre-change
+archive: `/tmp/webhook-before-20261209.tar.gz`.
+
+### 12.4 Operator prerequisites
+Create the webhook in the PayPal Developer Dashboard pointing to the URL in
+ARCH §12.6, subscribe to the four event types in ARCH §12.3, and paste the
+Webhook ID into **Mohan > PayPal REST Checkout > API Credentials > Webhook ID**.
+Until that ID is set, verification fails closed with HTTP 400 — this is intended.
+
+## 13. Webhook URL hint + end-to-end verification (2026-12-09 23:17 CST)
+
+### 13.1 Files
+| File | Change |
+|---|---|
+| `Block/Adminhtml/System/Config/WebhookUrlHint.php` | NEW. `Magento\Config\Block\System\Config\Form\Field` subclass, overrides `_getElementHtml()` |
+| `etc/adminhtml/system.xml` | NEW field `webhook_url_hint` (`type="label"`, sortOrder 45) under `webhook_id`; static placeholder comment replaced |
+
+Pre-change archive: `/tmp/webhook-hint-before-20261209.tar.gz`.
+
+### 13.2 Implementation notes
+- Base URL selection: `web/secure/base_url` if `web/secure/use_in_frontend = 1`,
+  else `web/unsecure/base_url`; then `rtrim(..., '/') . '/mohanpaypalrest/webhooks/index/'`.
+- Four status states: empty Webhook ID (red), internal host (amber), sandbox
+  skip on (green), all-ready event checklist. Mode badge from
+  `mohan_paypalrest/api/sandbox`.
+- Copy button uses `Magento\Framework\View\Helper\SecureHtmlRenderer`
+  (`renderEventListenerAsTag`) so the admin CSP does not strip it; no inline script.
+- `type="label"` is a native read-only field — verified zero `core_config_data` rows.
+
+### 13.3 Verification output (A-level)
+- `php -l` OK; XML parses; `Structure::getElement('mohan_paypalrest/api/webhook_url_hint')`
+  → `type=label` with the correct frontend_model.
+- Rendered field value decoded → `http://local.mg.com:249/mohanpaypalrest/webhooks/index/`;
+  copy button and all four status strings present.
+- `core_config_data` rows for `webhook_url_hint` = **0**.
+- `cache:flush` executed.
+
+### 13.4 DEV-000000005 end-to-end money-path verification (A-level)
+An operator placed a real sandbox order; verified after completion:
+- PayPal order `69671313YT5172717`, HTTP 200, status `COMPLETED`.
+- `invoice_id = DEV-000000005`, `custom_id = DEV-000000005`,
+  `reference_id = DEV-000000005` — no `-1` suffix; `items` = 1, `shipping` present.
+- Magento: order `processing/processing`; link `state=captured`,
+  `capture_status=COMPLETED`, `attempt_seq=1`;
+  `grand_total = amount_captured = 154.9900`; capture transactions = 1,
+  invoices = 1 (no double booking).
+- Debug log: `order_id=DEV-000000005 attempt_seq=1`,
+  `invoice_id=DEV-000000005 custom_id=DEV-000000005`,
+  `item_count=1 has_breakdown=1 has_shipping=1 pref=SET_PROVIDED_ADDRESS`.
+
+This closes the "new order E2E" item that PROJECT_STATE had listed as pending.
+The three historic orders `DEV-000000001`~`003` remain unchangeable on PayPal's
+side.
+
+### 13.5 Rollback
+Delete `Block/Adminhtml/System/Config/WebhookUrlHint.php` and restore
+`etc/adminhtml/system.xml` from `/tmp/webhook-hint-before-20261209.tar.gz` (or
+`git checkout --`), then `cache:flush`. No DB rollback needed.

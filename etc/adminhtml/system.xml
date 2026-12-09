@@ -55,6 +55,21 @@
                     <label>Client Secret</label>
                     <backend_model>Magento\Config\Model\Config\Backend\Encrypted</backend_model>
                 </field>
+
+                <field id="webhook_id" translate="label comment" type="text" sortOrder="40" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Webhook ID</label>
+                    <comment>Create a Webhook in the PayPal Developer Dashboard using the generated URL shown below, then paste its ID here.</comment>
+                </field>
+
+                <field id="webhook_url_hint" translate="label" type="label" sortOrder="45" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Webhook URL to Use</label>
+                    <frontend_model>Mohan\PaypalRest\Block\Adminhtml\System\Config\WebhookUrlHint</frontend_model>
+                </field>
+                <field id="skip_verification_sandbox" translate="label comment" type="select" sortOrder="50" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Skip Webhook Verification in Sandbox</label>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <comment>Default No. Yes = in Sandbox mode only, accept webhooks without PayPal signature verification (local development convenience). Live mode ALWAYS verifies regardless of this setting. Every skip is written to the module log.</comment>
+                </field>
             </group>
 
             <group id="advanced" translate="label" type="text" sortOrder="100" showInDefault="1" showInWebsite="1" showInStore="1">
@@ -106,6 +121,13 @@
                     <validate>validate-digits</validate>
                     <comment>Per-client burst damper for the PayPal start / return / cancel entry points, counted per IP and per customer id (default 10). Set 0 to disable it when a reverse proxy or CDN already throttles these URLs.</comment>
                 </field>
+
+                <field id="webhook_rate_limit_per_minute" translate="label comment" type="text" sortOrder="120" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Webhook Rate Limit per Client (requests / minute)</label>
+                    <validate>validate-digits</validate>
+                    <comment>Separate budget for the webhook endpoint (default 60). Kept independent from the buyer-facing limit so PayPal retries are not throttled. Set 0 to disable.</comment>
+                </field>
+
                 <field id="settlement_window_days" translate="label comment" type="text" sortOrder="110" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Settlement Window (days)</label>
                     <validate>validate-digits validate-greater-than-zero</validate>

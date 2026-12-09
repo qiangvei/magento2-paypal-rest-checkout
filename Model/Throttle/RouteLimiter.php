@@ -59,7 +59,7 @@ class RouteLimiter
      */
     public function attempt(string $routeCode, string $clientIp, ?int $customerId): bool
     {
-        $limit = $this->limitPerMinute();
+        $limit = $this->limitPerMinute($routeCode);
         if ($limit <= 0) {
             return true;
         }
@@ -115,11 +115,19 @@ class RouteLimiter
      * `0` means "disabled", which is different from "not configured" (fall back to
      * the default), so the raw value is compared as a string before casting.
      */
-    private function limitPerMinute(): int
+    private function limitPerMinute(string $routeCode = ''): int
     {
-        $raw = $this->scopeConfig->getValue(self::CONFIG_PATH, ScopeInterface::SCOPE_STORE);
+        // Webhooks have their own budget: a PayPal retry storm must not be
+        // throttled by the 10/min buyer-facing setting (ARCH webhook §).
+        $webhook = $routeCode === 'webhook';
+        $path = $webhook
+            ? 'mohan_paypalrest/advanced/webhook_rate_limit_per_minute'
+            : self::CONFIG_PATH;
+        $default = $webhook ? 60 : self::DEFAULT_LIMIT;
+
+        $raw = $this->scopeConfig->getValue($path, ScopeInterface::SCOPE_STORE);
         if ($raw === null || trim((string)$raw) === '') {
-            return self::DEFAULT_LIMIT;
+            return $default;
         }
 
         return max(0, (int)$raw);

@@ -67,4 +67,37 @@
             <column name="created_at"/>
         </index>
     </table>
+
+    <!-- PayPal webhook notification audit + idempotency boundary. No FKs on purpose. -->
+    <table name="mohan_paypalrest_webhook_event"
+           resource="sales"
+           engine="innodb"
+           comment="PayPal webhook notification audit and idempotency">
+        <column xsi:type="int" name="entity_id" unsigned="true" nullable="false" identity="true"
+                comment="Entity ID"/>
+        <column xsi:type="varchar" name="event_id" nullable="false" length="64"
+                comment="PayPal webhook event id (unique, idempotency key)"/>
+        <column xsi:type="varchar" name="event_type" nullable="false" length="64"
+                comment="PayPal event type"/>
+        <column xsi:type="varchar" name="paypal_order_id" nullable="true" length="64"
+                comment="Related PayPal order or capture id"/>
+        <column xsi:type="varchar" name="status" nullable="false" length="16" default="processing"
+                comment="processing | processed | failed"/>
+        <column xsi:type="varchar" name="last_error" nullable="true" length="255"
+                comment="Log-safe failure summary, never a response body"/>
+        <column xsi:type="timestamp" name="received_at" nullable="false" default="CURRENT_TIMESTAMP"
+                comment="First receipt (UTC)"/>
+        <column xsi:type="timestamp" name="processed_at" nullable="true"
+                comment="Handling finished (UTC)"/>
+        <constraint xsi:type="primary" referenceId="PRIMARY">
+            <column name="entity_id"/>
+        </constraint>
+        <constraint xsi:type="unique" referenceId="MOHAN_PAYPALREST_WEBHOOK_EVENT_ID">
+            <column name="event_id"/>
+        </constraint>
+        <index referenceId="MOHAN_PAYPALREST_WEBHOOK_EVENT_STATUS" indexType="btree">
+            <column name="status"/>
+            <column name="received_at"/>
+        </index>
+    </table>
 </schema>

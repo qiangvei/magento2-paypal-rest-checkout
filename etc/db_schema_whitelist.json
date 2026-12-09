@@ -30,5 +30,24 @@
             "MOHAN_PAYPALREST_ORDER_PP_ID": true,
             "MOHAN_PAYPALREST_ORDER_ID_SEQ": true
         }
+    },
+    "mohan_paypalrest_webhook_event": {
+        "column": {
+            "entity_id": true,
+            "event_id": true,
+            "event_type": true,
+            "paypal_order_id": true,
+            "status": true,
+            "last_error": true,
+            "received_at": true,
+            "processed_at": true
+        },
+        "constraint": {
+            "PRIMARY": true,
+            "MOHAN_PAYPALREST_WEBHOOK_EVENT_ID": true
+        },
+        "index": {
+            "MOHAN_PAYPALREST_WEBHOOK_EVENT_STATUS": true
+        }
     }
 }

@@ -987,3 +987,114 @@ final class ReconcilePlan
 - 历史三笔 `DEV-000000001`~`003` 已 CAPTURED，PayPal 侧无法回改；新订单才生效。
 
 **落盘。** `Model/PaypalOrderManager.php`（备份 `/tmp/PaypalOrderManager.php.bak-invoice-20261209`），php -l 通过；反射验证 payload 三字段相等；`cache:flush` 完成。§7-3 由 NOT RUN 改为 DONE。
+
+## 12. PayPal webhook notifications (2026-12-09 22:30 CST, A-level verified)
+
+### 12.1 Scope and trust boundary
+A verified webhook is an additional, server-to-server payment entry point. It is
+NOT a replacement for the ReturnAction: both converge on the same CaptureService
+state machine (D3/D6/D7). `Controller/Webhooks/Index.php` only reads the raw
+body, verifies, claims an event and delegates; it never writes order state.
+
+### 12.2 Signature verification and the sandbox opt-out
+- POST `/v1/notifications/verify-webhook-signature` with all five PayPal headers,
+  `webhook_id`, and the **original JSON object** (`json_decode($raw, false)`), so
+  field order is preserved for PayPal's re-serialisation.
+- LIVE ALWAYS VERIFIES. This is hard-coded, not configuration.
+- Skip is possible only when `mohan_paypalrest/api/sandbox = 1` **and**
+  `mohan_paypalrest/api/skip_verification_sandbox = 1` (default **0 / No**).
+  The skip is logged as a WARNING on every event, with the event id.
+- Even on the skip path the event must have a non-empty `id`, `event_type` and an
+  object `resource`. Missing / tampered signature headers, missing webhook_id or
+  a non-SUCCESS `verification_status` all fail closed with HTTP 400.
+
+### 12.3 Event mapping
+| Event | Action |
+|---|---|
+| `CHECKOUT.ORDER.APPROVED` | `captureOnce(paypal_order_id)` — ReturnAction fallback; D3 claim prevents double capture |
+| `PAYMENT.CAPTURE.COMPLETED` | resolve order id from `supplementary_data.related_ids.order_id` (fallback: `GET /v2/payments/captures/{id}`) → `settleAlreadyCaptured()` |
+| `PAYMENT.CAPTURE.REFUNDED` / `REVERSED` | log + audit only; no credit memo in this release |
+| others | log + audit only, return 200 |
+
+### 12.4 Idempotency and retry
+`mohan_paypalrest_webhook_event.event_id` is a UNIQUE key. One event is claimed
+once; a successful row is final and a replay returns HTTP 200 `duplicate`. A
+handler failure stores `status=failed` and returns 503, and the next PayPal retry
+re-claims that row. No money write happens outside CaptureService.
+
+### 12.5 Rate limiting
+`Model/Throttle/RouteLimiter.php` gained a `webhook` route code and a separate
+`mohan_paypalrest/advanced/webhook_rate_limit_per_minute` (default 60). It stays
+independent of the buyer-facing 10/min limit so PayPal retries are not throttled.
+Still fail-open on cache errors, by design.
+
+### 12.6 Configuration
+| Path | Default | Purpose |
+|---|---|---|
+| `mohan_paypalrest/api/webhook_id` | empty | PayPal Dashboard webhook id |
+| `mohan_paypalrest/api/skip_verification_sandbox` | **0** | sandbox-only verification opt-out |
+| `mohan_paypalrest/advanced/webhook_rate_limit_per_minute` | 60 | webhook-only burst budget |
+
+Webhook URL is generated at render time by the read-only admin field `webhook_url_hint` (see §13.1), based on the current Store View base URL. A-level observed value in this environment: `http://local.mg.com:249/mohanpaypalrest/webhooks/index/` — kept as a historical example only, **not a fixed constant**. The path `/mohanpaypalrest/webhooks/index/` is fixed by code (routes.xml); scheme, host and port follow `web/{secure,unsecure}/base_url`.
+
+### 12.7 Verification evidence (A-level)
+- `setup:upgrade` / `di:compile` / `cache:flush` exit 0; table created with 1
+  unique key + 1 composite index, no FKs.
+- Empty body → 400 `invalid_body`; malformed JSON → 400 `invalid_json`.
+- No signature headers, switch off → 400 `verification_failed / missing_header:auth_algo`.
+- Switch on, synthetic event → 200 `processed`; same event again → 200 `duplicate`;
+  audit row `processed`, warning logged.
+- Switch restored to 0 → same request again → 400 again (verification re-enforced).
+- Synthetic rows deleted after verification.
+
+## 13. Post-install additions (2026-12-09 23:17 CST, A-level verified)
+
+### 13.1 Contract: admin-side dynamic Webhook URL hint
+**Decision.** The admin configuration page generates the Webhook URL at render
+time; it does not display a static placeholder. The URL is not a constant: the
+path segment is fixed by `etc/frontend/routes.xml`, but scheme/host/port come
+from the Store View's `web/{secure,unsecure}/base_url`, which differs per
+environment. A static `https://<your-domain>/...` placeholder left the operator
+unable to know what to paste into the PayPal Dashboard; the hint makes the
+plugin self-documenting on every install.
+
+**Implementation shape.** A read-only Magento-native `type="label"` field
+`webhook_url_hint` sits directly below `webhook_id` in `etc/adminhtml/system.xml`
+(sortOrder 45), rendered by
+`Block/Adminhtml/System/Config/WebhookUrlHint.php`. `type="label"` never writes
+`core_config_data`; no DB schema change and no `setup:upgrade` are required.
+
+**Rendered contract.**
+- Full URL = `rtrim(baseUrl, '/') . '/mohanpaypalrest/webhooks/index/'`;
+  secure base URL when `web/secure/use_in_frontend = 1`, otherwise unsecure.
+- Mode badge = Sandbox / Live, read from `mohan_paypalrest/api/sandbox`.
+- Red status: `webhook_id` empty → real signed notifications are rejected 400.
+- Amber status: host is internal (localhost / `.local` / private IP) → PayPal's
+  servers cannot reach it; a public HTTPS endpoint or tunnel is required.
+- Green status: sandbox + skip switch on → local self-test works without an ID.
+- All-ready status: lists the four event types to subscribe.
+- Copy-to-clipboard button must be rendered through `SecureHtmlRenderer`
+  (CSP-safe); no inline `<script>` is emitted.
+
+### 13.2 File and config delta
+| File | Change |
+|---|---|
+| `Block/Adminhtml/System/Config/WebhookUrlHint.php` | NEW. read-only admin field renderer |
+| `etc/adminhtml/system.xml` | `webhook_url_hint` field added; misleading static comment replaced |
+
+No new config path, no payment / verification / event-processing logic touched.
+The hint is display-only and derives everything from existing config values.
+
+### 13.3 Verification evidence (A-level) and correction to §12.6
+- `php -l` on the new block OK; `system.xml` parses; field registered with
+  `type=label` and the correct `frontend_model` (checked via
+  `Magento\Config\Model\Config\Structure::getElement()`).
+- Block instantiated under `adminhtml` area: URL, copy button, Sandbox badge,
+  internal-host warning and empty-ID warning all present in rendered HTML.
+  `&#x3A;` / `&#x2F;` are `escapeHtmlAttr` encoding of `:` / `/` and display
+  correctly in a browser.
+- `SELECT COUNT(*) FROM core_config_data WHERE path='mohan_paypalrest/api/webhook_url_hint'`
+  → **0** (read-only by design).
+- `cache:flush` executed after the change.
+- §12.6's literal URL is retained as an A-level example of this environment;
+  the authoritative value for any install is the one generated by §13.1.
